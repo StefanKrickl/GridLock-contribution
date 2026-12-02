@@ -11,6 +11,7 @@ from treelib import Tree
 from extract import add_to_tree, extract, validate_location_queries
 from grid_files import expand_filename_placements
 from transform import (
+    battery_settings_from_node,
     process_general_config,
     validate_timeseries_coverage,
     validate_tree,
@@ -250,6 +251,124 @@ def test_validate_tree_ochre_house_pv_on_csv_weather_requires_altitude() -> None
 def test_validate_tree_ochre_house_rejects_a_bad_pv_capacity(value: object) -> None:
     with pytest.raises(ValueError, match="validation failed"):
         validate_tree(_tree_with_root({**_OCHRE_EPW_CONFIG, "pv_capacity_kw": value}))
+
+
+_BATTERY = {
+    "class": "battery",
+    "capacity": "5 kWh",
+    "power": "2 kW",
+}
+
+
+_BAND = {"name": "band", "min_w": 350, "max_w": 350}
+
+
+def _building_hems(*children: dict, **config: object) -> Tree:
+    """A building-hems root with the given device sub-federates under it."""
+    tree = _tree_with_root({"class": "building-hems", "strategy": _BAND, **config})
+    for index, child in enumerate(children):
+        tree.create_node(
+            tag=child["class"],
+            identifier=f"root.{child['class']}_{index}",
+            parent="root",
+            data=child,
+        )
+    return tree
+
+
+_OCHRE_HOUSE = {"class": "ochre-house", **_OCHRE_EPW_CONFIG}
+
+
+def test_validate_tree_building_hems_accepts_a_house_and_a_battery() -> None:
+    validate_tree(_building_hems(_OCHRE_HOUSE, _BATTERY))
+
+
+@pytest.mark.parametrize("iterate", [True, False])
+def test_validate_tree_building_hems_accepts_either_mode(iterate: bool) -> None:
+    validate_tree(_building_hems(_OCHRE_HOUSE, _BATTERY, iterate=iterate))
+
+
+@pytest.mark.parametrize(
+    "children",
+    [
+        [_OCHRE_HOUSE],
+        [_BATTERY],
+        [_OCHRE_HOUSE, _BATTERY, _BATTERY],
+        [_OCHRE_HOUSE, _OCHRE_HOUSE, _BATTERY],
+        [
+            _OCHRE_HOUSE,
+            _BATTERY,
+            {"class": "pv", "max_production": 1, "capacity": "1 kW"},
+        ],
+    ],
+)
+def test_validate_tree_building_hems_needs_exactly_a_house_and_a_battery(
+    children: list[dict],
+) -> None:
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_building_hems(*children))
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        None,
+        {},
+        {"name": "mpc"},
+        {"name": "band", "min_w": 350},
+        {"name": "band", "min_w": "350", "max_w": 350},
+        {"name": "band", "min_w": 400, "max_w": 300},
+        {"name": "band", "min_w": 300, "max_w": 400, "target": 350},
+    ],
+)
+def test_validate_tree_building_hems_refuses_a_bad_strategy(strategy: object) -> None:
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_building_hems(_OCHRE_HOUSE, _BATTERY, strategy=strategy))
+
+
+@pytest.mark.parametrize("iterate", ["yes", 1, None])
+def test_validate_tree_building_hems_iterate_must_be_a_bool(iterate: object) -> None:
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_building_hems(_OCHRE_HOUSE, _BATTERY, iterate=iterate))
+
+
+def test_validate_tree_battery_under_an_ochre_house_points_to_the_hems(capsys) -> None:
+    tree = _tree_with_root({"class": "ochre-house", **_OCHRE_EPW_CONFIG})
+    tree.create_node(tag="b", identifier="root.b", parent="root", data=_BATTERY)
+
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(tree)
+
+    assert "building-hems" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("capacity", "5 kg"), ("capacity", "lots"), ("power", "0 kW"), ("power", 2)],
+)
+def test_validate_tree_battery_rejects_an_unreadable_quantity(
+    field: str, value: object
+) -> None:
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root({**_BATTERY, field: value}))
+
+
+@pytest.mark.parametrize(
+    "capacity, power, kwh, kw",
+    [
+        ("5 kWh", "2 kW", 5.0, 2.0),
+        ("5kWh", "2.5kW", 5.0, 2.5),
+        ("800 Wh", "800 W", 0.8, 0.8),
+        ("0.01 MWh", "0.002 MW", 10.0, 2.0),
+    ],
+)
+def test_battery_settings_from_node_converts_units(
+    capacity: str, power: str, kwh: float, kw: float
+) -> None:
+    assert battery_settings_from_node({"capacity": capacity, "power": power}) == {
+        "capacity_kwh": pytest.approx(kwh),
+        "max_power_kw": pytest.approx(kw),
+    }
 
 
 def _write_ochre_inputs(root, weather_name: str, weather_text: str) -> None:
@@ -892,10 +1011,11 @@ def test_expand_child_instances_house_requires_load_indices_none() -> None:
         ("grid", "grid"),
         ("house", "house"),
         ("ochre-house", "ochre_house"),
+        ("building-hems", "building_hems"),
         ("load", "house_player"),
         ("house_player", "house_player"),
         ("pv", "house"),
-        ("battery", "house"),
+        ("battery", "battery"),
         ("hems", "controller"),
         ("controller", "controller"),
         ("recorder", "recorder"),
@@ -1022,6 +1142,20 @@ def test_service_uses_repo_root_context_for_house_and_controller() -> None:
 
     assert "      context: ..\n" in svc
     assert "      dockerfile: federates/house/Dockerfile\n" in svc
+
+
+@pytest.mark.parametrize("image", ["battery", "ochre_house"])
+def test_service_gives_device_images_the_hems_build_context(image: str) -> None:
+    svc = _service("device", image, ["", "python3 main.py"], 3)
+
+    assert (
+        "      additional_contexts:\n        hems: ../federates/building_hems\n" in svc
+    )
+
+
+def test_service_gives_other_images_no_additional_context() -> None:
+    assert "additional_contexts" not in _service("g", "grid", ["", "x"], 3)
+    assert "additional_contexts" not in _service("h", "building_hems", ["", "x"], 3)
 
 
 def test_service_omits_environment_block_when_params_empty() -> None:

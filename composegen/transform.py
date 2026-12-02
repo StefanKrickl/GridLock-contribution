@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import copy
 import os
 import pandas as pd
@@ -45,10 +46,16 @@ MPC_FORECAST_HORIZON_STEPS = 24
 # plus the `state`/`control` groups.
 BUILDING_CLASSES = {"house", "ochre-house"}
 
+# The energy manager of one building: a HEMS federate with the building's devices (an
+# ochre-house as the thermal envelope, a battery) under it. It is the one federate of
+# the building that talks to the grid, so it is placed on a load like a house is.
+HEMS_BUILDING_CLASS = "building-hems"
+
 SUPPORTED_TREE_CLASSES = {
     "grid",
     "house",
     "ochre-house",
+    HEMS_BUILDING_CLASS,
     "load",
     "pv",
     "battery",
@@ -68,7 +75,14 @@ HOUSE_CONTROLLER_CLASSES = {"hems", "controller"}
 # negative load, and a battery is a load of either sign. So is a nested grid:
 # an LV grid hangs off an MV grid as an aggregate load, with its slack bus
 # standing in for that load.
-LOAD_PLACED_CLASSES = {"load", "pv", "battery", "grid", *BUILDING_CLASSES}
+LOAD_PLACED_CLASSES = {
+    "load",
+    "pv",
+    "battery",
+    "grid",
+    HEMS_BUILDING_CLASS,
+    *BUILDING_CLASSES,
+}
 
 # Classes that can be placed in a grid but have no federate of their own yet.
 # Their physics currently lives inside the house simulator, and
@@ -451,9 +465,99 @@ OCHRE_HOUSE_FILE_FIELDS = {
     "weather": (".epw", ".csv"),
 }
 OCHRE_HOUSE_CSV_WEATHER_LOCATION_FIELDS = ("latitude", "longitude", "timezone")
+# `capacity` / `power` of a battery, a number with a unit: "5 kWh", "2.5 kW", "800 W".
+_QUANTITY = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]+)\s*$")
+_ENERGY_TO_KWH = {"wh": 1e-3, "kwh": 1.0, "mwh": 1e3}
+_POWER_TO_KW = {"w": 1e-3, "kw": 1.0, "mw": 1e3}
 
 
-def _validate_ochre_house_inputs(node: Any, data: dict) -> list[str]:
+def parse_quantity(value: Any, units: dict[str, float]) -> float | None:
+    """Convert a '<number> <unit>' string into the first unit's base (kWh or kW).
+
+    Returns None for anything else, so the caller can name the field in its error.
+    """
+    match = _QUANTITY.match(str(value))
+    if not match or isinstance(value, bool):
+        return None
+    factor = units.get(match.group(2).lower())
+    return None if factor is None else float(match.group(1)) * factor
+
+
+def battery_settings_from_node(data: dict) -> dict[str, float] | None:
+    """A battery node's `capacity` and `power` as kWh and kW, None if unreadable."""
+    capacity = parse_quantity(data.get("capacity"), _ENERGY_TO_KWH)
+    power = parse_quantity(data.get("power"), _POWER_TO_KW)
+    if not capacity or not power:
+        return None
+    return {"capacity_kwh": capacity, "max_power_kw": power}
+
+
+def _battery_children(tree: Tree, node) -> list:
+    return [
+        child
+        for child in tree.children(node.identifier)
+        if child.data.get("class") == "battery"
+    ]
+
+
+# The strategies a building-hems can name and the numbers each needs. The federate has
+# the same list (federates/building_hems/strategy.py); composegen only checks the shape,
+# so a typo fails here and not in a container.
+HEMS_STRATEGY_FIELDS = {"band": ("min_w", "max_w")}
+
+
+def _validate_ochre_house_children(tree: Tree, node, where: str) -> list[str]:
+    """An ochre-house is only the envelope: a battery belongs under a building-hems."""
+    if _battery_children(tree, node):
+        return [
+            f"{where} has a battery sub-federate. A battery is a device of a "
+            f"'{HEMS_BUILDING_CLASS}', which asks it for power; declare it there."
+        ]
+    return []
+
+
+def _validate_building_hems(tree: Tree, node) -> list[str]:
+    """A building-hems has one ochre-house and one battery, a known strategy, a bool."""
+    where = f"[BuildingHems] Node '{node.tag}' ({node.identifier})"
+    errors: list[str] = []
+
+    classes = [child.data.get("class") for child in tree.children(node.identifier)]
+    for needed in ("ochre-house", "battery"):
+        if classes.count(needed) != 1:
+            errors.append(
+                f"{where} needs exactly one '{needed}' sub-federate, "
+                f"has {classes.count(needed)}."
+            )
+    for other in sorted({c for c in classes if c not in ("ochre-house", "battery")}):
+        errors.append(f"{where} has a '{other}' sub-federate; not supported yet.")
+
+    strategy = node.data.get("strategy")
+    name = strategy.get("name") if isinstance(strategy, dict) else None
+    if name not in HEMS_STRATEGY_FIELDS:
+        errors.append(
+            f"{where} needs 'strategy' with a 'name', one of "
+            f"{sorted(HEMS_STRATEGY_FIELDS)}; got {strategy!r}."
+        )
+    else:
+        fields = HEMS_STRATEGY_FIELDS[name]
+        values = [strategy.get(field) for field in fields]
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+            errors.append(
+                f"{where}: strategy '{name}' needs numbers for {list(fields)}."
+            )
+        elif name == "band" and values[0] > values[1]:
+            errors.append(f"{where}: strategy band has min_w above max_w.")
+        unknown = sorted(set(strategy) - {"name", *fields})
+        if unknown:
+            errors.append(f"{where}: strategy '{name}' has unknown keys {unknown}.")
+
+    iterate = node.data.get("iterate", True)
+    if not isinstance(iterate, bool):
+        errors.append(f"{where} has iterate '{iterate}'; expected true or false.")
+    return errors
+
+
+def _validate_ochre_house_inputs(tree: Tree, node: Any, data: dict) -> list[str]:
     """Check an `ochre-house` node names its three OCHRE input files.
 
     Every file is required: a missing one would otherwise fall back to some default
@@ -501,6 +605,8 @@ def _validate_ochre_house_inputs(node: Any, data: dict) -> list[str]:
             f"{where} has pv_capacity_kw '{pv_capacity_kw}'; expected a positive "
             f"number (kW), or leave it out for a house without PV."
         )
+
+    errors.extend(_validate_ochre_house_children(tree, node, where))
 
     return errors
 
@@ -590,7 +696,10 @@ def validate_tree(tree: Tree) -> None:
                 )
 
         elif node_class == "ochre-house":
-            validation_errors.extend(_validate_ochre_house_inputs(node, data))
+            validation_errors.extend(_validate_ochre_house_inputs(tree, node, data))
+
+        elif node_class == HEMS_BUILDING_CLASS:
+            validation_errors.extend(_validate_building_hems(tree, node))
 
         elif node_class == "pv":
             if not data.get("max_production"):
@@ -605,15 +714,19 @@ def validate_tree(tree: Tree) -> None:
                 )
 
         elif node_class == "battery":
-            if not data.get("capacity"):
-                validation_errors.append(
-                    f"[Battery] Node '{node.tag}' ({node.identifier}) requires 'capacity'."
-                )
-
-            if not data.get("power"):
-                validation_errors.append(
-                    f"[Battery] Node '{node.tag}' ({node.identifier}) requires 'power'."
-                )
+            for field, units in (("capacity", _ENERGY_TO_KWH), ("power", _POWER_TO_KW)):
+                value = data.get(field)
+                if not value:
+                    validation_errors.append(
+                        f"[Battery] Node '{node.tag}' ({node.identifier}) requires "
+                        f"'{field}'."
+                    )
+                elif not parse_quantity(value, units):
+                    validation_errors.append(
+                        f"[Battery] Node '{node.tag}' ({node.identifier}) has "
+                        f"{field} '{value}'; expected a positive number with a unit, "
+                        f'one of {sorted(units)} (e.g. "5 kWh" or "2 kW").'
+                    )
 
         elif node_class in HOUSE_CONTROLLER_CLASSES:
             if not data.get("control_strategy"):

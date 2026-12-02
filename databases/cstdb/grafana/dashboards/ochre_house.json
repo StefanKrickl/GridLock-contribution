@@ -1,14 +1,14 @@
 {
   "title": "OCHRE house",
   "uid": "ochre-house-experiment",
-  "description": "Results of an ochre-house run. Pick the experiment (the Analysis schema) and the run at the top. Time axis is simulation time (00:00 = start of the run).",
+  "description": "Results of an ochre-house run, alone or under a building HEMS. Pick the experiment (the Analysis schema) and the run at the top. Time axis is simulation time (00:00 = start of the run).",
   "tags": [
     "gridlock",
     "ochre"
   ],
   "timezone": "utc",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 4,
   "editable": true,
   "refresh": "",
   "time": {
@@ -312,7 +312,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Power by end use",
-      "description": "OCHRE house: electric power per end use, stacked. An end use that is zero for the whole run is left out. PV generation is drawn below zero; the net of both is the power the grid sees.",
+      "description": "OCHRE house: electric power per end use, stacked. An end use that is zero for the whole run is left out. PV generation and a discharging battery are drawn below zero; the net of all is the power the grid sees. The battery is positive while it charges.",
       "datasource": "copper",
       "gridPos": {
         "x": 12,
@@ -327,7 +327,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "WITH s AS (SELECT sim_time, data_value::jsonb AS j FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state'), u AS (SELECT sim_time, 'heating' AS metric, (j#>>'{loads_w,heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'cooling' AS metric, (j#>>'{loads_w,cooling}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'water heating' AS metric, (j#>>'{loads_w,water_heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'lighting' AS metric, (j#>>'{loads_w,lighting}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'other' AS metric, (j#>>'{loads_w,other}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'PV generation' AS metric, -(j#>>'{loads_w,pv_generation}')::float/1000.0 AS kw FROM s) SELECT to_timestamp(sim_time) AS time, metric, kw FROM u WHERE metric IN (SELECT metric FROM u GROUP BY metric HAVING max(abs(kw)) > 0) ORDER BY sim_time"
+          "rawSql": "WITH s AS (SELECT sim_time, data_value::jsonb AS j FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state'), u AS (SELECT sim_time, 'heating' AS metric, (j#>>'{loads_w,heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'cooling' AS metric, (j#>>'{loads_w,cooling}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'water heating' AS metric, (j#>>'{loads_w,water_heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'lighting' AS metric, (j#>>'{loads_w,lighting}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'other' AS metric, (j#>>'{loads_w,other}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'PV generation' AS metric, -(j#>>'{loads_w,pv_generation}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'battery' AS metric, (j#>>'{loads_w,battery}')::float/1000.0 AS kw FROM s) SELECT to_timestamp(sim_time) AS time, metric, kw FROM u WHERE metric IN (SELECT metric FROM u GROUP BY metric HAVING max(abs(kw)) > 0) ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -435,6 +435,21 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "battery"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
           }
         ]
       },
@@ -453,7 +468,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Active power at the grid: OCHRE house vs EnergySim house",
+      "title": "Active power at the grid: OCHRE house, building HEMS, EnergySim house",
       "description": "What each house federate publishes to the grid (positive = consumption). Same grid and weather file, different building models.",
       "datasource": "copper",
       "gridPos": {
@@ -469,7 +484,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, federate AS metric, data_value/1000.0 AS kw FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name ~ '/(ochre-)?house_[0-9]+/load_[0-9]+/active_power' ORDER BY sim_time"
+          "rawSql": "SELECT to_timestamp(sim_time) AS time, federate AS metric, data_value/1000.0 AS kw FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name ~ '/((ochre-)?house|building-hems)_[0-9]+/load_[0-9]+/active_power' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -552,6 +567,55 @@
               }
             ]
           }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Battery state of charge",
+      "description": "State of charge of the battery under the building HEMS. Empty for a run without a HEMS.",
+      "datasource": "copper",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": "copper",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"state of charge\" FROM \"$experiment\".hdt_string WHERE scenario='$scenario' AND data_name ~ 'building-hems_[0-9]+/state$' AND data_value::jsonb#>>'{battery,soc}' IS NOT NULL ORDER BY sim_time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "min": 0,
+          "max": 100
         },
         "overrides": []
       },

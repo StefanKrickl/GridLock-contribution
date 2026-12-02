@@ -18,6 +18,8 @@ from treelib import Tree
 
 from transform import (
     BUILDING_CLASSES,
+    battery_settings_from_node,
+    HEMS_BUILDING_CLASS,
     HOUSE_CONTROLLER_CLASSES,
     LOAD_PLACED_CLASSES,
     MPC_FORECAST_HORIZON_STEPS,
@@ -35,7 +37,7 @@ RUNNER_FEDERATES = {
 
 # Classes that simulate exactly one connection point and are therefore cloned
 # once per load index they are placed on (see `_expand_child_instances`).
-PER_LOAD_INSTANCE_CLASSES = {"grid", *BUILDING_CLASSES}
+PER_LOAD_INSTANCE_CLASSES = {"grid", HEMS_BUILDING_CLASS, *BUILDING_CLASSES}
 
 DEFAULT_COMMAND_TEMPLATES = {
     "broker": "helics_broker --federates={total_federates} --name={name} --ipv4",
@@ -281,7 +283,6 @@ def create_docker_compose(conf: DictConfig, output_path: Path) -> None:
     broker_name = conf.federates.broker.name
 
     for fed_key, fed_cfg in conf.federates.items():
-
         name = fed_cfg.name
         build_folder = fed_cfg.build_folder
 
@@ -499,6 +500,10 @@ def map_params_to_class(federate_class: str) -> dict:
             "image": "ochre_house",
             "command": "python3 main.py",
         },
+        HEMS_BUILDING_CLASS: {
+            "image": "building_hems",
+            "command": "python3 main.py",
+        },
         "load": {
             "image": "house_player",
             "command": "python3 main.py",
@@ -512,8 +517,8 @@ def map_params_to_class(federate_class: str) -> dict:
             "command": "python3 house/main.py",
         },
         "battery": {
-            "image": "house",
-            "command": "python3 house/main.py",
+            "image": "battery",
+            "command": "python3 main.py",
         },
         "hems": {
             "image": "controller",
@@ -1064,6 +1069,80 @@ def _grid_waits_for_current_time(root_grid_fed_count: int) -> bool:
     return root_grid_fed_count == 1
 
 
+def _register_device_federate(
+    federation, fed_name: str, device_class: str, scenario_name: str, time_step: float
+) -> None:
+    """Register a device federate of a building-hems: its image and its command."""
+    from cosim_toolbox.sims import FederateConfig
+
+    _claim_federate_name(federation, fed_name)
+    mapped = map_params_to_class(device_class)
+    fed = FederateConfig(fed_name, period=time_step)
+    federation.add_federate_config(fed)
+    fed.config("image", mapped["image"])
+    fed.config("federate_type", "value")
+    fed.config(
+        "command",
+        f"{mapped['command']} --scenario {scenario_name} --federate_name {fed_name}",
+    )
+
+
+def _wire_building_hems(
+    ctx: "_GridWiringContext", hems_node, hems_fed_name: str
+) -> None:
+    """Register the devices of a building-hems and every key between them and the HEMS.
+
+    The HEMS reads the house's `envelope_state` and the battery's `state`, and sends the
+    battery a `request`. Only the HEMS is wired to the grid (by `_wire_grid_child`), and
+    the devices read nothing from it. The HEMS's settings (strategy, iterate) and the
+    devices' settings travel through the metadata store like a house's inputs (D43);
+    `iterate` is stored for all of them because a federation either iterates or does not.
+    """
+    federation = ctx.federation
+    iterate = hems_node.data.get("iterate", True)
+    ctx.house_datasets[hems_fed_name] = {
+        "strategy": dict(hems_node.data["strategy"]),
+        "iterate": iterate,
+    }
+
+    for child in ctx.tree.children(hems_node.identifier):
+        child_class = child.data.get("class")
+        child_fed_name = f"{hems_fed_name}.{child.identifier.split('.')[-1]}"
+        _register_device_federate(
+            federation, child_fed_name, child_class, ctx.scenario_name, ctx.time_step
+        )
+
+        if child_class == "ochre-house":
+            document = _read_ochre_house_inputs(
+                child.data, child_fed_name, ctx.data_input_path
+            )
+            ctx.house_datasets[child_fed_name] = document | {"iterate": iterate}
+            _add_group(
+                federation, "envelope_state", child_fed_name, hems_fed_name,
+                "string", "json",
+            )  # fmt: skip
+            _add_source_only_group(
+                federation, "state", child_fed_name, "string", "json"
+            )
+        elif child_class == "battery":
+            settings = battery_settings_from_node(child.data)
+            if settings is None:
+                raise ValueError(
+                    f"Battery '{child.identifier}' needs 'capacity' and 'power' as a "
+                    f"number with a unit."
+                )
+            ctx.house_datasets[child_fed_name] = settings | {"iterate": iterate}
+            _add_group(federation, "request", hems_fed_name, child_fed_name)
+            _add_source_only_group(
+                federation, "state", child_fed_name, "string", "json"
+            )
+            _add_sink_only_group(
+                federation, "state", child_fed_name, hems_fed_name, "string", "json"
+            )
+        ctx.handled_nodes.add(child.identifier)
+        print(f"  Added child federate: {child_fed_name} ({child_class})")
+
+
 def _wire_house_subcomponents(
     federation,
     tree,
@@ -1072,16 +1151,17 @@ def _wire_house_subcomponents(
     scenario_name: str,
     time_step: float,
     handled_nodes: set[str],
+    house_datasets: dict[str, dict[str, Any]],
 ) -> str | None:
     """Wire a house's own sub-federates.
 
-    Currently only ``hems`` (or ``controller``, the same federate) is a real
-    standalone federate: it's registered here and subscribed to the house's
-    ``state`` publication so it can read battery SOC / forecasts. ``battery``/``pv`` sub-federates aren't
-    implemented as standalone federates yet (that physics still lives
-    inside the house's own simulator), so they're marked handled without
-    generating a container for them instead of falling through to Phase 2's
-    generic wiring, which would otherwise produce a broken device federate.
+    ``hems`` (or ``controller``, the same federate) is a standalone federate: it's
+    registered here and subscribed to the house's ``state`` publication so it can read
+    battery SOC / forecasts. ``battery``/``pv`` sub-federates of the EnergySim ``house``
+    aren't implemented as standalone federates (that physics still lives inside the
+    house's own simulator), so they're marked handled without generating a container
+    for them instead of falling through to Phase 2's generic wiring, which would
+    otherwise produce a broken device federate.
 
     Returns the hems federate's name if one was wired, so the caller can
     make it the publisher of the house's ``control`` topic instead of the
@@ -1144,6 +1224,15 @@ def _wire_house_subcomponents(
     return hems_fed_name
 
 
+# Classes that read nothing from the grid: not its voltage, and without a controller no
+# `control` either. A subscription to the grid is a HELICS dependency on it, and the
+# root grid waits for every other federate to finish the step (see the timing note
+# above), so a federate that iterates within a step (the building-hems with its devices)
+# and also depends on the grid waits for a federate that is waiting for it, and the run
+# hangs after the first iteration. The grid still publishes the voltage of the load.
+NO_GRID_INPUT_CLASSES = {"ochre-house", HEMS_BUILDING_CLASS}
+
+
 def _wire_grid_child(
     federation,
     grid_fed_name: str,
@@ -1198,14 +1287,19 @@ def _wire_grid_child(
                 f"{child_fed_name.replace('.', '/')}/{load_id}/reactive_power"
             )
 
-            _add_group(
-                federation,
-                f"{load_id}/voltage",
-                grid_fed_name,
-                child_fed_name,
-                "double",
-                "pu",
-            )
+            if child_class in NO_GRID_INPUT_CLASSES:
+                _add_source_only_group(
+                    federation, f"{load_id}/voltage", grid_fed_name, "double", "pu"
+                )
+            else:
+                _add_group(
+                    federation,
+                    f"{load_id}/voltage",
+                    grid_fed_name,
+                    child_fed_name,
+                    "double",
+                    "pu",
+                )
 
         print(f"    Wired {len(load_indices)} load(s).")
 
@@ -1244,7 +1338,10 @@ def _wire_grid_child(
 
     # Control and state are independent of how the child's power is wired:
     # a house needs them whether it sits on pandapower load indices or not.
-    if child_class in (*BUILDING_CLASSES, "hems", "controller"):
+    grid_control_unused = child_class in NO_GRID_INPUT_CLASSES and not control_publisher
+    if child_class in (*BUILDING_CLASSES, "hems", "controller") and not (
+        grid_control_unused
+    ):
         # A HELICS key is "<publisher federate>/<group name>". When the house's
         # own hems is the publisher, its federate name already carries the
         # house segment, so naming the group "<house>/control" repeated it:
@@ -1264,7 +1361,7 @@ def _wire_grid_child(
             "json",
         )
 
-    if child_class in BUILDING_CLASSES:
+    if child_class in (*BUILDING_CLASSES, HEMS_BUILDING_CLASS):
         _add_source_only_group(
             federation,
             "state",
@@ -1784,7 +1881,11 @@ def _wire_child_instance(
             ctx.scenario_name,
             ctx.time_step,
             ctx.handled_nodes,
+            ctx.house_datasets,
         )
+
+    if child_class == HEMS_BUILDING_CLASS:
+        _wire_building_hems(ctx, child, child_fed_name)
 
     _wire_grid_child(
         ctx.federation,
@@ -1814,9 +1915,10 @@ def _wire_child_instance(
             ctx.house_datasets[child_fed_name] = dataset
 
     if child_class == "ochre-house":
+        # Directly under a grid there is nobody to settle with: plain time steps.
         ctx.house_datasets[child_fed_name] = _read_ochre_house_inputs(
             child_data, child_fed_name, ctx.data_input_path
-        )
+        ) | {"iterate": False}
 
     child_fed.config("command", child_cmd)
 

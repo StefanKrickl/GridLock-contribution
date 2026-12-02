@@ -34,7 +34,10 @@ run_component infdb databases/infdb databases/infdb/Dockerfile --build-context c
 # against a CST release. Building it here is what keeps `cp -r federates/template`
 # a working starting point rather than one that fails on its first import.
 run_component template federates/template federates/template/Dockerfile
-run_component ochre_house federates/ochre_house federates/ochre_house/Dockerfile
+# These take contract.py, iterating.py and (battery) devices.py from building_hems.
+run_component building_hems federates/building_hems federates/building_hems/Dockerfile
+run_component ochre_house federates/ochre_house federates/ochre_house/Dockerfile --build-context hems=federates/building_hems
+run_component battery federates/battery federates/battery/Dockerfile --build-context hems=federates/building_hems
 
 echo "=== Summary ==="
 FAILED=0
