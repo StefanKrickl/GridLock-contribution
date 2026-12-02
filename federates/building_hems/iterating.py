@@ -94,9 +94,10 @@ class IteratingFederate(Federate):
         """The granted time and whether it is a new step or another round of this one."""
         next_time = self.granted_time + self.period
         if not self.iterate:
-            return self.hfed.request_time(
-                next_time
-            ), h.HELICS_ITERATION_RESULT_NEXT_STEP
+            return (
+                self.hfed.request_time(next_time),
+                h.HELICS_ITERATION_RESULT_NEXT_STEP,
+            )
         return self.hfed.request_time_iterative(
             next_time, h.HELICS_ITERATION_REQUEST_ITERATE_IF_NEEDED
         )
