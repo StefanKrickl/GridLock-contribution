@@ -9,14 +9,20 @@ what the grid finally got. Try `--mode lag` and compare the `settle` and `report
 """
 
 import argparse
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
-from contract import BatteryState, EnvelopeState
-from devices import Battery, Envelope
-from hems import Hems, Report
-from link import Link
-from strategy import BandStrategy, Strategy
-from steplog import Trace
+# The HEMS federate lives one directory up; in the image's test stage everything is flat.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from contract import BatteryState, EnvelopeState  # noqa: E402
+from devices import Battery  # noqa: E402
+from envelope import Envelope  # noqa: E402
+from hems import Hems, Report  # noqa: E402
+from link import Link  # noqa: E402
+from strategy import BandStrategy, Strategy  # noqa: E402
+from steplog import Trace  # noqa: E402
 
 STEP_S = 3600
 MAX_ROUNDS = 5
@@ -39,6 +45,7 @@ def run(
     mode: str = "iterate",
     steps: int = 24,
     trace: Trace | None = None,
+    loads_w: list[float] = DAY_W,
 ) -> list[Row]:
     """Run `steps` steps. `iterate`: links are same-step and the HEMS may take several
     rounds per step. `lag`: every link is one step behind and there is one round."""
@@ -48,7 +55,7 @@ def run(
     battery_link: Link[BatteryState] = Link(STEP_S, delay)
     request_link: Link[float] = Link(STEP_S, delay)
 
-    envelope = Envelope(DAY_W)
+    envelope = Envelope(loads_w)
     battery = Battery(capacity_kwh=2, max_power_w=1000, step_s=STEP_S)
     hems = Hems(strategy, envelope_link, battery_link, request_link, trace)
 

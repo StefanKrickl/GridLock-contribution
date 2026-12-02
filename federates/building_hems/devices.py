@@ -1,4 +1,4 @@
-"""Stand-ins for the devices. Each is a small class with the contract's methods.
+"""The simulated battery, a small class with the contract's methods.
 
 A different implementation (OCHRE's own Battery, a lab battery) only has to offer the
 same methods and return the same states from `contract.py`.
@@ -6,18 +6,7 @@ same methods and return the same states from `contract.py`.
 
 import math
 
-from contract import BatteryState, EnvelopeState
-
-
-class Envelope:
-    """Replays a list of house loads, one per step. Stands in for the OCHRE house."""
-
-    def __init__(self, loads_w: list[float]):
-        self.loads_w = loads_w
-
-    def step(self, t: float, step: float) -> EnvelopeState:
-        load = self.loads_w[int(t // step) % len(self.loads_w)]
-        return EnvelopeState(time=t, house_load_w=load, indoor_c=20.0)
+from contract import BatteryState
 
 
 class Battery:

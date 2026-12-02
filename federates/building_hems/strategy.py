@@ -46,3 +46,15 @@ def battery_request_w(house_load_w: float, min_w: float, max_w: float) -> float:
     if house_load_w < min_w:
         return min_w - house_load_w  # positive: charge
     return 0.0
+
+
+STRATEGIES = {"band": BandStrategy}
+
+
+def make_strategy(spec: dict) -> Strategy:
+    """The strategy an experiment names, e.g. `{"name": "band", "min_w": 350, "max_w": 350}`."""
+    name = spec.get("name")
+    if name not in STRATEGIES:
+        raise ValueError(f"Unknown HEMS strategy {name!r}; known: {sorted(STRATEGIES)}")
+    arguments = {key: value for key, value in spec.items() if key != "name"}
+    return STRATEGIES[name](**arguments)

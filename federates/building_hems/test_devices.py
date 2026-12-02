@@ -1,21 +1,12 @@
 import pytest
 
-from devices import Battery, Envelope
+from devices import Battery
 
 HOUR = 3600
 
 
 def battery() -> Battery:
     return Battery(capacity_kwh=2, max_power_w=1000, step_s=HOUR)
-
-
-def test_envelope_replays_its_loads_by_step() -> None:
-    envelope = Envelope([100.0, 200.0])
-
-    assert envelope.step(0, HOUR).house_load_w == 100.0
-    assert envelope.step(HOUR, HOUR).house_load_w == 200.0
-    assert envelope.step(2 * HOUR, HOUR).house_load_w == 100.0  # wraps around
-    assert envelope.step(HOUR, HOUR).time == HOUR
 
 
 def test_battery_meets_a_request_within_its_limits_and_echoes_it() -> None:

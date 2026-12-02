@@ -5,11 +5,26 @@ job; this class does the talking, the checking and the summing.
 """
 
 from dataclasses import dataclass
+from typing import Protocol, TypeVar
 
 from contract import BatteryState, Commands, EnvelopeState
-from link import Link
 from strategy import Strategy
 from steplog import Trace, lag_text
+
+T_co = TypeVar("T_co", covariant=True)
+T_contra = TypeVar("T_contra", contravariant=True)
+
+
+class Source(Protocol[T_co]):
+    """Anything the HEMS can read a value from: a `Link` here, a subscription in a federate."""
+
+    def read(self, t: float) -> T_co | None: ...
+
+
+class Sink(Protocol[T_contra]):
+    """Anything the HEMS can send a value to."""
+
+    def send(self, t: float, value: T_contra) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -28,9 +43,9 @@ class Hems:
     def __init__(
         self,
         strategy: Strategy,
-        envelope_in: Link[EnvelopeState],
-        battery_in: Link[BatteryState],
-        request_out: Link[float],
+        envelope_in: Source[EnvelopeState],
+        battery_in: Source[BatteryState],
+        request_out: Sink[float],
         trace: Trace | None = None,
     ):
         self.strategy = strategy

@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 
-import main
 import pandas as pd
 import pytest
 from cosim_toolbox.sims import Federate
+from contract import EnvelopeState, from_json
+
+import main
 from main import (
     END_USE_KEYS,
     PV_KEY,
@@ -515,3 +517,74 @@ def test_minimal_cube_hpxml_runs_with_only_lighting_and_a_heat_pump(
     ]
     assert max(r["loads_w"]["lighting"] for r in records) > 0.0
     assert all(15.0 < r["state"]["t_indoor_c"] < 25.0 for r in records)
+
+
+# ---------------------------------------------------------------------------
+# who the house reports to: the grid directly, or a HEMS
+# ---------------------------------------------------------------------------
+
+GRID_KEYS = ["g/load_6/active_power", "g/load_6/reactive_power", "g/house_6/state"]
+HEMS_KEYS = ["g/hems_6/envelope_state", "g/house_6/state"]
+
+
+def _federate_publishing(*keys: str) -> OchreHouseFederate:
+    federate = OchreHouseFederate("g.ochre-house_6")
+    federate.data_to_federation = {"publications": dict.fromkeys(keys)}
+    return federate
+
+
+def test_a_house_under_a_grid_reports_its_power_to_the_grid() -> None:
+    federate = _federate_publishing(*GRID_KEYS)
+
+    federate._find_grid_or_envelope_keys()
+
+    assert federate.load_key == "g/load_6/active_power"
+    assert federate.reactive_power_key == "g/load_6/reactive_power"
+    assert federate.envelope_key == ""
+
+
+def test_a_house_under_a_hems_reports_only_to_the_hems() -> None:
+    federate = _federate_publishing(*HEMS_KEYS)
+
+    federate._find_grid_or_envelope_keys()
+
+    assert federate.envelope_key == "g/hems_6/envelope_state"
+    assert federate.load_key == federate.reactive_power_key == ""
+
+
+def test_a_house_wired_to_both_is_refused() -> None:
+    federate = _federate_publishing(*HEMS_KEYS, GRID_KEYS[0])
+
+    with pytest.raises(ValueError, match="only the HEMS"):
+        federate._find_grid_or_envelope_keys()
+
+
+def _stepped(federate: OchreHouseFederate) -> OchreHouseFederate:
+    federate.period = 3600
+    federate.granted_time = 7200
+    federate.status = _status()
+    federate.state_key = "g/house_6/state"
+    return federate
+
+
+def test_the_envelope_state_carries_the_houses_own_power_and_its_age() -> None:
+    federate = _federate_publishing(*HEMS_KEYS)
+    federate._find_grid_or_envelope_keys()
+
+    _stepped(federate).update_internal_model()
+
+    publications = federate.data_to_federation["publications"]
+    envelope = from_json(EnvelopeState, publications["g/hems_6/envelope_state"])
+    assert envelope == EnvelopeState(7200.0, 1500.0, 20.5, 250.0)
+    assert json.loads(publications["g/house_6/state"])["time"] == 7200.0
+
+
+def test_a_house_under_a_grid_publishes_its_power_as_before() -> None:
+    federate = _federate_publishing(*GRID_KEYS)
+    federate._find_grid_or_envelope_keys()
+
+    _stepped(federate).update_internal_model()
+
+    publications = federate.data_to_federation["publications"]
+    assert publications["g/load_6/active_power"] == pytest.approx(1500.0)
+    assert publications["g/load_6/reactive_power"] == pytest.approx(250.0)

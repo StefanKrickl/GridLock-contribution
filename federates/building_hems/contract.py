@@ -5,7 +5,11 @@ as consumption). Every state carries `time`, the simulation time it was made for
 a reader can tell how old it is.
 """
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from typing import TypeVar
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -15,6 +19,7 @@ class EnvelopeState:
     time: float
     house_load_w: float  # the house's own power, without the battery
     indoor_c: float
+    reactive_var: float = 0.0  # the house's reactive power, passed on to the grid
 
 
 @dataclass(frozen=True)
@@ -34,3 +39,13 @@ class Commands:
     """What a strategy asks the devices to do."""
 
     battery_request_w: float  # positive charges, negative discharges
+
+
+def to_json(state: object) -> str:
+    """A state as the JSON text federates exchange."""
+    return json.dumps(asdict(state))  # type: ignore[call-overload]
+
+
+def from_json(cls: type[T], text: str) -> T:
+    """The state `cls` from JSON text; an unknown field raises."""
+    return cls(**json.loads(text))

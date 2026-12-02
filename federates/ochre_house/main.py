@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from cosim_toolbox.sims import Federate
+
+from contract import EnvelopeState, to_json
+from iterating import IteratingFederate
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -219,7 +221,10 @@ def setup_dwelling(inputs: OchreInputs, dt_seconds: int, duration_s: float) -> A
 
 
 def serialize_dwelling_status(
-    status: dict[str, Any], federate_name: str, time_s: float, dt_seconds: int
+    status: dict[str, Any],
+    federate_name: str,
+    time_s: float,
+    dt_seconds: int,
 ) -> dict:
     """Reduce one OCHRE status dict to the record published on the `state` topic.
 
@@ -241,7 +246,7 @@ def serialize_dwelling_status(
     total_load_w = float(status["Total Electric Power (kW)"]) * 1000.0
     loads_w["grid_total"] = total_load_w
 
-    return {
+    record = {
         "schema_version": 1,
         "federate": federate_name,
         "time": time_s,
@@ -257,17 +262,26 @@ def serialize_dwelling_status(
             "t_outdoor_c": float(status["Temperature - Outdoor (C)"]),
         },
     }
+    return record
 
 
-class OchreHouseFederate(Federate):
-    """OCHRE house federate using CST for lifecycle/time management."""
+class OchreHouseFederate(IteratingFederate):
+    """OCHRE house federate using CST for lifecycle/time management.
+
+    The house is the thermal envelope: it steps the building and reports its own power.
+    Directly under a grid it publishes that power to the grid. Under a `building-hems`
+    it publishes an `EnvelopeState` to the HEMS instead (`envelope_state`), and only
+    the HEMS talks to the grid.
+    """
 
     def __init__(self, federate_name: str):
         """Bind to a federate name; the Dwelling is built in `create_federate`."""
         super().__init__(federate_name)
         self.dwelling: Any = None
+        self.status: dict[str, Any] = {}
         self.load_key = ""
         self.reactive_power_key = ""
+        self.envelope_key = ""
         self.state_key = ""
 
     def create_federate(
@@ -283,8 +297,7 @@ class OchreHouseFederate(Federate):
         if dt_seconds <= 0:
             raise ValueError(f"dt_seconds (period) must be > 0, got {dt_seconds}")
 
-        self.load_key = self._find_pub_key("active_power")
-        self.reactive_power_key = self._find_pub_key("reactive_power")
+        self._find_grid_or_envelope_keys()
         self.state_key = self._find_pub_key("state")
 
         # One extra period of headroom: OCHRE refuses to step past its duration and
@@ -292,11 +305,17 @@ class OchreHouseFederate(Federate):
         document = self.metadata_manager.read("custom_metadata", self.federate_name)
         inputs = write_ochre_inputs(self.federate_name, document or {})
         self.dwelling = setup_dwelling(inputs, dt_seconds, self.stop_time + self.period)
+        self.iterate = bool((document or {}).get("iterate", True))
 
         logger.info(f"Federate '{self.federate_name}' publishing to:")
-        logger.info(f"  - {self.load_key}")
-        logger.info(f"  - {self.reactive_power_key}")
-        logger.info(f"  - {self.state_key}")
+        for key in (
+            self.load_key,
+            self.reactive_power_key,
+            self.envelope_key,
+            self.state_key,
+        ):
+            if key:
+                logger.info(f"  - {key}")
         logger.info(
             f"[{self.federate_name}] Running with dt={dt_seconds}s "
             f"(stop_time={self.stop_time}s), weather {inputs.weather_file}."
@@ -328,40 +347,64 @@ class OchreHouseFederate(Federate):
             )
         return matches[0]
 
-    def _step_and_publish(self) -> dict:
-        """Advance the Dwelling one period and queue its power and state."""
+    def _find_grid_or_envelope_keys(self) -> None:
+        """Say who this house reports to, from the keys composegen registered.
+
+        A house directly under a grid has `active_power` and `reactive_power`; a house
+        under a HEMS has `envelope_state` and no grid keys. Both, or neither, is a
+        wiring error.
+        """
+        publications = self.data_to_federation["publications"]
+        wired_to_hems = any(k.endswith("/envelope_state") for k in publications)
+        if wired_to_hems:
+            self.envelope_key = self._find_pub_key("envelope_state")
+            if any(
+                k.endswith(("/active_power", "/reactive_power")) for k in publications
+            ):
+                raise ValueError(
+                    f"'{self.federate_name}' publishes both to a HEMS and to the grid; "
+                    f"only the HEMS may talk to the grid."
+                )
+        else:
+            self.load_key = self._find_pub_key("active_power")
+            self.reactive_power_key = self._find_pub_key("reactive_power")
+
+    def begin_step(self) -> None:
+        """Advance the Dwelling one period.
+
+        Done once per time, not per iteration: OCHRE's `update` moves its state on.
+        """
         assert self.dwelling is not None, "create_federate must run first"
+        self.status = self.dwelling.update()
+
+    def update_internal_model(self) -> None:
+        """Queue the house's power and state.
+
+        Runs on every iteration of a step and queues the same values each time: the
+        house is stepped once per time, in `begin_step`.
+        """
         assert self.federate_name is not None
         record = serialize_dwelling_status(
-            self.dwelling.update(),
+            self.status,
             self.federate_name,
             self.granted_time,
             int(self.period),
         )
+        exchange = record["grid_exchange"]
         publications = self.data_to_federation["publications"]
-        publications[self.load_key] = record["grid_exchange"]["total_load_w"]
-        publications[self.reactive_power_key] = record["grid_exchange"][
-            "reactive_power_var"
-        ]
+        if self.envelope_key:
+            publications[self.envelope_key] = to_json(
+                EnvelopeState(
+                    self.granted_time,
+                    exchange["total_load_w"],
+                    record["state"]["t_indoor_c"],
+                    exchange["reactive_power_var"],
+                )
+            )
+        else:
+            publications[self.load_key] = exchange["total_load_w"]
+            publications[self.reactive_power_key] = exchange["reactive_power_var"]
         publications[self.state_key] = json.dumps(record)
-        return record
-
-    def on_enter_executing_mode(self) -> None:
-        """Publish the first interval at t=0, before the first time step.
-
-        An unpublished `double` reads as 0.0 downstream, which no subscriber can tell
-        from a real zero. OCHRE has no status read-out without stepping, so t=0
-        publishes the Dwelling's first step: the value at t is the power drawn over
-        [t, t + period). The loop's steps at t=period, 2*period, ... follow, which is
-        why `create_federate` asks OCHRE for one period more than the run.
-        """
-        self._step_and_publish()
-        self.send_data_to_federation()
-
-    def update_internal_model(self) -> None:
-        """Advance the Dwelling by one CST-controlled time step."""
-        record = self._step_and_publish()
-
         logger.info(
             f"t={self.granted_time:.0f}s  "
             f"P={record['grid_exchange']['total_load_w']:.0f} W  "

@@ -22,7 +22,11 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # Copy application code
-COPY main.py .
+# The contract and the iterating federate live once, in federates/building_hems, and
+# come in through the `hems` build context (the generated compose file sets it;
+# `--build-context` for a build by hand).
+COPY --from=hems contract.py iterating.py ./
+COPY main.py ./
 
 # --- Test stage ---
 FROM base AS test
@@ -38,6 +42,6 @@ CMD ["python", "main.py"]
 
 # --- Usage ---
 # To run tests during build:
-# docker build --target test -t ochre_house-test .
+# docker build --build-context hems=../building_hems --target test -t ochre_house-test .
 # To build production image:
-# docker build --target final -t ochre_house-prod .
+# docker build --build-context hems=../building_hems --target final -t ochre_house-prod .
