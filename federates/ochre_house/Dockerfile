@@ -31,7 +31,10 @@ COPY main.py ./
 # --- Test stage ---
 FROM base AS test
 RUN pip install --no-cache-dir pytest pytest-mock
-COPY test_main.py .
+# The equivalent-cube generator is only run by tests here (composegen will take it
+# through a build context), so it stays out of the final image.
+COPY rc_cube.py rc_cube_template.xml ./
+COPY test_*.py ./
 RUN pytest --maxfail=1 --disable-warnings -v
 
 # --- Final image ---
