@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import copy
+import math
 import os
 import pandas as pd
 from datetime import datetime
@@ -16,6 +17,7 @@ from omegaconf import DictConfig, OmegaConf
 from treelib import Tree
 
 from extract import ExtractedConfig
+from rc_cube import RcCube, RcCubeError, rc_cube
 from run_window import resolve_run_window
 
 
@@ -465,6 +467,10 @@ OCHRE_HOUSE_FILE_FIELDS = {
     "weather": (".epw", ".csv"),
 }
 OCHRE_HOUSE_CSV_WEATHER_LOCATION_FIELDS = ("latitude", "longitude", "timezone")
+# Instead of an `hpxml` file, an ochre-house can give the R, C and volume of its
+# building (as InfDB's ro-heat has them) and get an equivalent cube.
+OCHRE_HOUSE_RC_REQUIRED = ("resistance_k_per_w", "capacitance_j_per_k", "volume_m3")
+OCHRE_HOUSE_RC_OPTIONAL = ("heating_capacity_w", "setpoint_c")
 # `capacity` / `power` of a battery, a number with a unit: "5 kWh", "2.5 kW", "800 W".
 _QUANTITY = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]+)\s*$")
 _ENERGY_TO_KWH = {"wh": 1e-3, "kwh": 1.0, "mwh": 1e3}
@@ -557,8 +563,69 @@ def _validate_building_hems(tree: Tree, node) -> list[str]:
     return errors
 
 
+def _is_number(value: object) -> bool:
+    """A real, finite number: not a bool, and not the .inf or .nan YAML can spell."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def rc_cube_from_config(rc: dict) -> RcCube:
+    """The equivalent cube (`rc_cube.py`) for an `rc:` block that has been validated."""
+    optional = {key: rc[key] for key in OCHRE_HOUSE_RC_OPTIONAL if key in rc}
+    return rc_cube(
+        rc["resistance_k_per_w"],
+        rc["capacitance_j_per_k"],
+        rc["volume_m3"],
+        **optional,
+    )
+
+
+def _validate_ochre_house_rc(rc: Any, where: str) -> list[str]:
+    """Check an `rc:` block: known keys, positive numbers, and a cube that can be built.
+
+    Building the cube here makes an unreachable capacitance fail before anything is
+    written, instead of when the house container starts.
+    """
+    if not isinstance(rc, dict):
+        return [f"{where} has an 'rc' that is not a mapping of settings."]
+    errors = []
+    known = OCHRE_HOUSE_RC_REQUIRED + OCHRE_HOUSE_RC_OPTIONAL
+    for key in sorted(set(rc) - set(known)):
+        errors.append(
+            f"{where} has an unknown rc setting '{key}'; known: {list(known)}."
+        )
+    for key in OCHRE_HOUSE_RC_REQUIRED:
+        if key not in rc:
+            errors.append(f"{where} has an 'rc' without '{key}'.")
+    # `rc_cube` refuses these too, but on the first one; this lists them all at once.
+    for key in OCHRE_HOUSE_RC_REQUIRED + ("heating_capacity_w",):
+        if key in rc and not (_is_number(rc[key]) and rc[key] > 0):
+            hint = (
+                " YAML reads 3e7 as text: write 30000000 or 3.0e+7."
+                if isinstance(rc[key], str)
+                else ""
+            )
+            errors.append(
+                f"{where} has rc {key} '{rc[key]}'; expected a positive number.{hint}"
+            )
+    if "setpoint_c" in rc and not _is_number(rc["setpoint_c"]):
+        errors.append(
+            f"{where} has rc setpoint_c '{rc['setpoint_c']}'; expected a number."
+        )
+    if errors:
+        return errors
+    try:
+        rc_cube_from_config(rc)
+    except RcCubeError as error:
+        errors.append(f"{where} cannot build its rc house: {error}")
+    return errors
+
+
 def _validate_ochre_house_inputs(tree: Tree, node: Any, data: dict) -> list[str]:
-    """Check an `ochre-house` node names its three OCHRE input files.
+    """Check an `ochre-house` node names its OCHRE inputs: three files, or `rc` for the house.
 
     Every file is required: a missing one would otherwise fall back to some default
     building or climate and run happily on data nobody chose.
@@ -566,10 +633,19 @@ def _validate_ochre_house_inputs(tree: Tree, node: Any, data: dict) -> list[str]
     errors: list[str] = []
     where = f"[OchreHouse] Node '{node.tag}' ({node.identifier})"
 
+    uses_rc = "rc" in data
+    if uses_rc and "hpxml" in data:
+        errors.append(f"{where} has both 'hpxml' and 'rc'; use one of them.")
+    if uses_rc:
+        errors.extend(_validate_ochre_house_rc(data["rc"], where))
+
     for field, extensions in OCHRE_HOUSE_FILE_FIELDS.items():
+        if uses_rc and field == "hpxml":
+            continue
         value = data.get(field)
         if not value:
-            errors.append(f"{where} requires '{field}'.")
+            hint = " (or 'rc')" if field == "hpxml" else ""
+            errors.append(f"{where} requires '{field}'{hint}.")
         elif not str(value).lower().endswith(extensions):
             errors.append(
                 f"{where} has {field} '{value}'; expected a file ending in "

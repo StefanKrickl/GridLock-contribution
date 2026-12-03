@@ -12,10 +12,16 @@ a result of R, not of the building's volume; the volume only sets the air capaci
 The capacity is made up with OCHRE's "Thermal Mass Multiplier" of the indoor zone,
 which is a `Dwelling` argument, not an HPXML field, so `rc_cube` returns both.
 
-The three measured constants below are checked against OCHRE's own state-space model in
-``federates/ochre_house/test_rc_cube.py``, so an OCHRE upgrade that changes them fails
-a test. Only the standard library is needed, so composegen can use it through a build
-context when it generates a house (like `grid_files.py` in the infdb image).
+The cube only has the R and C asked for when it runs with `RcCube.dwelling_args`:
+they set the capacity and OCHRE's radiation to "linear". A Dwelling built from the HPXML
+alone runs in OCHRE's default radiation mode and loses about 10 percent less heat than the
+R asked for (3.6 kW instead of 4.0 kW at R = 0.005 K/W, measured 2026-12-02).
+
+Of the constants below, two are measured and one is chosen. The measured ones are
+checked against OCHRE's own state-space model in ``test_rc_cube.py`` and against a
+running Dwelling in ``test_rc_cube_time.py``, so an OCHRE upgrade that changes them
+fails a test. Only the standard library is needed, so composegen can use it through a
+build context when it generates a house (like `grid_files.py` in the infdb image).
 """
 
 import xml.etree.ElementTree as ET
@@ -30,6 +36,10 @@ M3_TO_FT3 = 35.3146667
 # R-values: m2.K/W to h.ft2.F/Btu
 RSI_TO_RIMP = 5.678263
 W_TO_BTUH = 3.412142
+
+# The heat pump of the cube when none is asked for: a standard three-phase unit of a German
+# house (8 to 12 kW). A placeholder until it is sized from the building's peak load.
+DEFAULT_HEATING_CAPACITY_W = 10_000.0
 M_TO_FT = 3.28084
 
 # Air at 20 C, the value OCHRE uses for the zone capacity.
@@ -41,11 +51,12 @@ CP_AIR = 1.005  # kJ/kg.K
 # maps to one row, so a small change in OCHRE's tables does not move it. A light
 # construction needs the least area, hence the least heat capacity, for a given R.
 FACE_R_ASM_SI = 0.75
-# Measured in OCHRE 0.9.2 for that construction, all six faces together:
+# Measured in OCHRE 0.9.2 for that construction with linear radiation (see
+# `dwelling_args`), all six faces together:
 # total resistance per m2 of envelope, films included (m2.K/W) ...
-FACE_R_TOTAL_SI = 1.411
+FACE_R_TOTAL_SI = 1.099
 # ... and the heat the faces and interior mass hold, per m2 of envelope (J/K.m2).
-ENVELOPE_J_PER_K_M2 = 31478.0
+ENVELOPE_J_PER_K_M2 = 25780.0
 # Air leakage in ACH at 50 Pa: OCHRE's infiltration model needs a value, so the
 # cube gets a very tight one rather than none.
 AIR_LEAKAGE_ACH50 = 0.01
@@ -91,12 +102,22 @@ class RcCube:
 
     @property
     def dwelling_args(self) -> dict:
-        """Extra `Dwelling` arguments; the multiplier is not an HPXML field."""
+        """Extra `Dwelling` arguments; the multiplier is not an HPXML field.
+
+        Radiation is linear: OCHRE's default ("full") also moves heat from the air
+        through the interior mass to the cold walls by radiation. That path is not in
+        the matrices R and C are measured on: a cube calibrated on the matrices alone
+        needed 16 % more heat than R says in a running simulation (4625 W instead of
+        4000 W at R = 0.005 K/W, measured 2026-12-02). Linear radiation puts the path
+        into the matrices, so what is measured is what runs.
+        """
         return {
             "Envelope": {
                 "zones": {
                     "Indoor": {"Thermal Mass Multiplier": self.thermal_mass_multiplier}
-                }
+                },
+                "internal_radiation_method": "linear",
+                "external_radiation_method": "linear",
             }
         }
 
@@ -129,7 +150,7 @@ def rc_cube(
     capacitance_j_per_k: float,
     volume_m3: float,
     *,
-    heating_capacity_w: float | None = None,
+    heating_capacity_w: float = DEFAULT_HEATING_CAPACITY_W,
     setpoint_c: float = 20.0,
 ) -> RcCube:
     """The equivalent cube of one R (K/W), one C (J/K) and a volume (m3)."""
@@ -172,11 +193,10 @@ def rc_cube(
         (volume_m3 / face_m2) * M_TO_FT,
     )
 
-    if heating_capacity_w is not None:
-        btuh = heating_capacity_w * W_TO_BTUH
-        for tag in ("HeatingCapacity", "CoolingCapacity", "BackupHeatingCapacity"):
-            for node in details.iter(_q(tag)):
-                node.text = str(btuh)
+    btuh = heating_capacity_w * W_TO_BTUH
+    for tag in ("HeatingCapacity", "CoolingCapacity", "BackupHeatingCapacity"):
+        for node in details.iter(_q(tag)):
+            node.text = str(btuh)
     for node in details.iter(_q("SetpointTempHeatingSeason")):
         node.text = str(setpoint_c * 9 / 5 + 32)
 

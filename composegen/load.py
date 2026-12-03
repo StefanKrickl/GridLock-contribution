@@ -24,6 +24,7 @@ from transform import (
     LOAD_PLACED_CLASSES,
     MPC_FORECAST_HORIZON_STEPS,
     TransformedConfig,
+    rc_cube_from_config,
 )
 from cosim_toolbox.dbms import create_metadata_manager
 
@@ -1436,8 +1437,12 @@ def _read_ochre_house_inputs(
     ``metadata_manager.read("custom_metadata", ...)``. A CSV weather file has no
     location of its own, so the location from the YAML is stored beside it.
     """
+    uses_rc = "rc" in child_data
+    file_fields = (
+        ("schedule", "weather") if uses_rc else ("hpxml", "schedule", "weather")
+    )
     inputs = {}
-    for field_name in ("hpxml", "schedule", "weather"):
+    for field_name in file_fields:
         path = data_input_path / str(child_data[field_name])
         if not path.exists():
             raise FileNotFoundError(
@@ -1446,12 +1451,20 @@ def _read_ochre_house_inputs(
         inputs[field_name] = path
 
     document: dict[str, Any] = {
-        "hpxml_xml": inputs["hpxml"].read_text(),
         "schedule_csv": inputs["schedule"].read_text(),
         "weather_text": inputs["weather"].read_text(),
         "weather_file": str(child_data["weather"]),
         "source_files": {name: str(child_data[name]) for name in inputs},
     }
+    if uses_rc:
+        # The cube's capacity is a `Dwelling` argument, not part of the HPXML, so it
+        # travels beside it; the federate hands it to the Dwelling.
+        cube = rc_cube_from_config(child_data["rc"])
+        document["hpxml_xml"] = cube.hpxml
+        document["dwelling_args"] = cube.dwelling_args
+        document["source_files"]["hpxml"] = f"rc {child_data['rc']}"
+    else:
+        document["hpxml_xml"] = inputs["hpxml"].read_text()
     if child_data.get("pv_capacity_kw") is not None:
         document["pv_capacity_kw"] = float(child_data["pv_capacity_kw"])
     if inputs["weather"].suffix.lower() == ".csv":

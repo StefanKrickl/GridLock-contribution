@@ -253,6 +253,83 @@ def test_validate_tree_ochre_house_rejects_a_bad_pv_capacity(value: object) -> N
         validate_tree(_tree_with_root({**_OCHRE_EPW_CONFIG, "pv_capacity_kw": value}))
 
 
+_RC = {"resistance_k_per_w": 0.005, "capacitance_j_per_k": 3e7, "volume_m3": 400}
+_OCHRE_RC_CONFIG = {
+    "class": "ochre-house",
+    "rc": _RC,
+    "schedule": "ochre/schedule.csv",
+    "weather": "ochre/weather.epw",
+}
+
+
+def test_validate_tree_ochre_house_with_rc_instead_of_hpxml_is_valid() -> None:
+    validate_tree(_tree_with_root(_OCHRE_RC_CONFIG))
+
+
+def test_validate_tree_ochre_house_rc_takes_a_heat_pump_size_and_a_setpoint() -> None:
+    rc = {**_RC, "heating_capacity_w": 8000, "setpoint_c": 21}
+
+    validate_tree(_tree_with_root({**_OCHRE_RC_CONFIG, "rc": rc}))
+
+
+@pytest.mark.parametrize("hpxml", ["ochre/house.xml", "", None])
+def test_validate_tree_ochre_house_refuses_hpxml_and_rc_together(hpxml) -> None:
+    config = {**_OCHRE_RC_CONFIG, "hpxml": hpxml}
+
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root(config))
+
+
+@pytest.mark.parametrize(
+    "missing", ["resistance_k_per_w", "capacitance_j_per_k", "volume_m3"]
+)
+def test_validate_tree_ochre_house_rc_needs_every_number(missing: str) -> None:
+    rc = {k: v for k, v in _RC.items() if k != missing}
+
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root({**_OCHRE_RC_CONFIG, "rc": rc}))
+
+
+@pytest.mark.parametrize(
+    "rc",
+    [
+        {**_RC, "resistance_k_per_w": 0},
+        {**_RC, "volume_m3": -5},
+        {**_RC, "capacitance_j_per_k": "3e7"},
+        {**_RC, "heating_capacity_w": True},
+        {**_RC, "volume_m3": float("inf")},
+        {**_RC, "setpoint_c": float("nan")},
+        {**_RC, "resistence_k_per_w": 0.005},  # a typo is an unknown key, not ignored
+        "0.005",
+    ],
+)
+def test_validate_tree_ochre_house_rejects_a_bad_rc(rc: object) -> None:
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root({**_OCHRE_RC_CONFIG, "rc": rc}))
+
+
+def test_validate_tree_ochre_house_rc_says_how_to_write_a_number_yaml_reads_as_text(
+    capsys,
+) -> None:
+    rc = {**_RC, "capacitance_j_per_k": "3e7"}  # what YAML gives for 3e7
+
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root({**_OCHRE_RC_CONFIG, "rc": rc}))
+
+    assert "write 30000000" in capsys.readouterr().out
+
+
+def test_validate_tree_ochre_house_refuses_an_rc_house_too_light_to_build(
+    capsys,
+) -> None:
+    rc = {**_RC, "capacitance_j_per_k": 2e6}  # less than its own walls hold
+
+    with pytest.raises(ValueError, match="validation failed"):
+        validate_tree(_tree_with_root({**_OCHRE_RC_CONFIG, "rc": rc}))
+
+    assert "cannot build its rc house" in capsys.readouterr().out
+
+
 _BATTERY = {
     "class": "battery",
     "capacity": "5 kWh",
@@ -424,6 +501,28 @@ def test_read_ochre_house_inputs_names_the_missing_file(tmp_path) -> None:
 
     with pytest.raises(FileNotFoundError, match="hpxml"):
         _read_ochre_house_inputs(_OCHRE_EPW_CONFIG, "ochre-house_6", tmp_path)
+
+
+def test_read_ochre_house_inputs_builds_the_hpxml_from_rc(tmp_path) -> None:
+    (tmp_path / "ochre").mkdir()
+    (tmp_path / "ochre" / "schedule.csv").write_text("occupants\n1.0\n")
+    (tmp_path / "ochre" / "weather.epw").write_text("LOCATION,Denver")
+
+    document = _read_ochre_house_inputs(_OCHRE_RC_CONFIG, "ochre-house_6", tmp_path)
+
+    assert "<HPXML" in document["hpxml_xml"]
+    zone = document["dwelling_args"]["Envelope"]["zones"]["Indoor"]
+    assert zone["Thermal Mass Multiplier"] > 0
+    assert document["schedule_csv"] == "occupants\n1.0\n"
+    assert "0.005" in document["source_files"]["hpxml"]  # the R it was built from
+
+
+def test_read_ochre_house_inputs_from_files_has_no_dwelling_args(tmp_path) -> None:
+    _write_ochre_inputs(tmp_path, "ochre/weather.epw", "LOCATION,Denver")
+
+    document = _read_ochre_house_inputs(_OCHRE_EPW_CONFIG, "ochre-house_6", tmp_path)
+
+    assert "dwelling_args" not in document
 
 
 def test_validate_tree_house_with_required_fields_is_valid() -> None:

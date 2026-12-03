@@ -75,8 +75,9 @@ class OchreInputs:
     schedule_file: str
     weather_file: str
     weather_metadata: dict[str, float] | None
-    # Extra Dwelling arguments OCHRE needs when the weather is not a full year.
-    extra_args: dict[str, float]
+    # Extra Dwelling arguments: what OCHRE needs when the weather is not a full year,
+    # and the `dwelling_args` of an equivalent cube (its capacity and radiation).
+    extra_args: dict[str, Any]
     start_time: dt.datetime
     # OCHRE `Equipment` argument: devices added on top of the HPXML building.
     equipment: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -167,7 +168,7 @@ def write_ochre_inputs(federate_name: str, document: dict[str, Any]) -> OchreInp
             str(schedule_file),
             str(weather_file),
             None,
-            {},
+            dict(document.get("dwelling_args", {})),
             dt.datetime(SIM_YEAR, 1, 1),
             pv_equipment(document),
         )
@@ -190,14 +191,22 @@ def write_ochre_inputs(federate_name: str, document: dict[str, Any]) -> OchreInp
         {
             "Mains Temperature (C)": mean_ambient_c,
             "Ground Temperature (C)": mean_ambient_c,
+            **document.get("dwelling_args", {}),
         },
         weather.index[0].to_pydatetime(),
         pv_equipment(document),
     )
 
 
-def setup_dwelling(inputs: OchreInputs, dt_seconds: int, duration_s: float) -> Any:
+def setup_dwelling(
+    inputs: OchreInputs, dt_seconds: int, duration_s: float, seed: str
+) -> Any:
     """Build the Dwelling from its input files, ready for `update()` calls.
+
+    `seed` makes the run repeatable: OCHRE starts the indoor temperature at a random
+    point inside the thermostat's deadband, and seeds its random numbers only when
+    given a seed or an output path (this federate has neither), so two runs of the same
+    house differed by a few watts in their first hours. A string is hashed to a number.
 
     Imported lazily so the helpers in this module stay importable without OCHRE.
     """
@@ -217,6 +226,7 @@ def setup_dwelling(inputs: OchreInputs, dt_seconds: int, duration_s: float) -> A
         **({"Equipment": inputs.equipment} if inputs.equipment else {}),
         verbosity=6,  # 6 is the lowest level that exposes outdoor temperature
         save_results=False,
+        seed=seed,
     )
 
 
@@ -304,7 +314,9 @@ class OchreHouseFederate(IteratingFederate):
         # the HELICS loop also grants the final time.
         document = self.metadata_manager.read("custom_metadata", self.federate_name)
         inputs = write_ochre_inputs(self.federate_name, document or {})
-        self.dwelling = setup_dwelling(inputs, dt_seconds, self.stop_time + self.period)
+        self.dwelling = setup_dwelling(
+            inputs, dt_seconds, self.stop_time + self.period, self.federate_name
+        )
         self.iterate = bool((document or {}).get("iterate", True))
 
         logger.info(f"Federate '{self.federate_name}' publishing to:")

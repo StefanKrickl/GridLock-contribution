@@ -54,16 +54,20 @@ def test_walls_and_zone_together_make_up_the_capacitance() -> None:
     assert fixed + rc_cube.zone_capacitance_j_per_k(V, multiplier) == pytest.approx(C)
 
 
-def test_the_multiplier_goes_to_the_indoor_zone_as_a_dwelling_argument() -> None:
+def test_the_multiplier_goes_to_the_indoor_zone() -> None:
     cube = build(R, C, V)
 
-    assert cube.dwelling_args == {
-        "Envelope": {
-            "zones": {
-                "Indoor": {"Thermal Mass Multiplier": cube.thermal_mass_multiplier}
-            }
-        }
+    zones = cube.dwelling_args["Envelope"]["zones"]
+    assert zones == {
+        "Indoor": {"Thermal Mass Multiplier": cube.thermal_mass_multiplier}
     }
+
+
+def test_radiation_is_linear_so_the_measured_r_is_the_running_r() -> None:
+    envelope = build(R, C, V).dwelling_args["Envelope"]
+
+    assert envelope["internal_radiation_method"] == "linear"
+    assert envelope["external_radiation_method"] == "linear"
 
 
 def test_a_capacitance_below_what_the_walls_hold_is_refused() -> None:
@@ -75,6 +79,12 @@ def test_a_capacitance_below_what_the_walls_hold_is_refused() -> None:
 def test_nonpositive_inputs_are_refused(args: tuple[float, float, float]) -> None:
     with pytest.raises(RcCubeError, match="must be positive"):
         build(*args)
+
+
+def test_the_heat_pump_is_a_standard_german_one_unless_asked_otherwise() -> None:
+    hpxml = build(R, C, V).hpxml
+
+    assert _values(hpxml, "HeatingCapacity") == [pytest.approx(10_000 * 3.412142)]
 
 
 def test_heat_pump_size_and_setpoint_can_be_set() -> None:
@@ -103,8 +113,7 @@ def test_fallback_sized_buildings_can_be_built(
     build(resistance, capacitance, volume)
 
 
-def test_a_tiny_building_is_too_light_for_the_cube_and_says_so() -> None:
-    resistance, capacitance = 0.025795333067500946, 1320000.0  # a 20 m3 shed
-
+def test_a_building_lighter_than_its_own_walls_is_refused_and_says_so() -> None:
+    # R 0.005 K/W needs about 220 m2 of faces, which hold 5.7e6 J/K on their own.
     with pytest.raises(RcCubeError, match="below what an envelope"):
-        build(resistance, capacitance, 20.0)
+        build(0.005, 2e6, 400.0)

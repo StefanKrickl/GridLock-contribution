@@ -5,12 +5,16 @@ on a bare host.
 """
 
 import json
+from unittest.mock import MagicMock
 
 import pytest
 
 pytest.importorskip("cosim_toolbox")
 
+import helics as h  # noqa: E402
+from cosim_toolbox.sims import Federate  # noqa: E402
 from contract import BatteryState, EnvelopeState, to_json  # noqa: E402
+from iterating import MAX_ROUNDS_PER_STEP  # noqa: E402
 from main import HemsFederate, report_record, settings_from_document  # noqa: E402
 from adapters import HelicsIn, HelicsOut  # noqa: E402
 from hems import Hems, Report  # noqa: E402
@@ -120,3 +124,113 @@ def test_report_record_has_the_house_federate_envelope() -> None:
 
     assert record["grid_exchange"]["total_load_w"] == 350.0
     assert record["battery"]["soc"] is None
+
+
+LAST_TIME = 86400
+PAST_THE_END = LAST_TIME + 3600  # what the extra rounds ask HELICS for
+AGAIN = h.HELICS_ITERATION_RESULT_ITERATING
+DONE = h.HELICS_ITERATION_RESULT_NEXT_STEP
+
+
+class _FakeHelicsFederate:
+    """Answers iterative time requests from a list, and notes the times asked for."""
+
+    def __init__(self, answers: list[int]):
+        self.answers = list(answers)
+        self.requests: list[float] = []
+
+    def request_time_iterative(
+        self, time: float, _iteration_request: int
+    ) -> tuple[float, int]:
+        self.requests.append(time)
+        return time, self.answers.pop(0)
+
+
+def _at_the_last_step(
+    monkeypatch: pytest.MonkeyPatch, answers: list[int]
+) -> tuple[HemsFederate, _FakeHelicsFederate, MagicMock, MagicMock]:
+    """A federate granted the last time, answered by `answers`, with its model mocked."""
+    federate = _federate()
+    federate.granted_time = LAST_TIME
+    fake = _FakeHelicsFederate(answers)
+    read_inputs, update_model = MagicMock(), MagicMock()
+    monkeypatch.setattr(federate, "hfed", fake)
+    monkeypatch.setattr(federate, "get_data_from_federation", read_inputs)
+    monkeypatch.setattr(federate, "update_internal_model", update_model)
+    return federate, fake, read_inputs, update_model
+
+
+def test_the_last_step_keeps_iterating_until_nobody_asks_for_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    federate, fake, read_inputs, update_model = _at_the_last_step(
+        monkeypatch, [AGAIN, AGAIN, DONE]
+    )
+
+    federate._finish_last_step()
+
+    assert fake.requests == [PAST_THE_END] * 3
+    assert read_inputs.call_count == update_model.call_count == 2  # a round per AGAIN
+
+
+def test_the_last_step_is_still_logged_once_at_the_last_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    federate, _, _, _ = _at_the_last_step(monkeypatch, [AGAIN, AGAIN, DONE])
+
+    federate._finish_last_step()
+
+    # the rounds publish for the last time, and the one grant past the end is dropped
+    assert federate._unlogged_time == LAST_TIME
+    assert federate.granted_time == LAST_TIME
+
+
+def test_the_last_step_needs_no_extra_round_when_it_is_already_settled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    federate, fake, _, update_model = _at_the_last_step(monkeypatch, [DONE])
+
+    federate._finish_last_step()
+
+    update_model.assert_not_called()
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize("iterate, runs_last_rounds", [(True, True), (False, False)])
+def test_only_an_iterating_federate_adds_rounds_after_csts_loop(
+    monkeypatch: pytest.MonkeyPatch, iterate: bool, runs_last_rounds: bool
+) -> None:
+    federate = _federate(iterate=iterate)
+    cst_loop, last_rounds = MagicMock(), MagicMock()
+    monkeypatch.setattr(Federate, "run_cosim_loop", cst_loop)
+    monkeypatch.setattr(federate, "_finish_last_step", last_rounds)
+
+    federate.run_cosim_loop()
+
+    cst_loop.assert_called_once()
+    assert last_rounds.called is runs_last_rounds
+
+
+def test_a_step_that_never_settles_stops_with_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    always_again = [AGAIN] * (MAX_ROUNDS_PER_STEP + 5)
+    federate, fake, _, update_model = _at_the_last_step(monkeypatch, always_again)
+
+    with pytest.raises(RuntimeError, match="does not settle"):
+        federate._finish_last_step()
+
+    assert update_model.call_count == MAX_ROUNDS_PER_STEP  # the next round is the error
+
+
+def test_the_round_count_starts_again_with_every_new_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    federate, _, _, _ = _at_the_last_step(monkeypatch, [DONE])
+    federate._rounds_this_step = MAX_ROUNDS_PER_STEP  # a step that just made it
+    for name in ("log_publications", "begin_step"):
+        monkeypatch.setattr(federate, name, MagicMock())
+
+    federate.simulate_next_step()  # DONE: a new step is granted
+
+    assert federate._rounds_this_step == 0

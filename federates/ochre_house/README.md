@@ -26,6 +26,34 @@ south-facing array tilted 30 degrees, like the `house` federate's default one. I
 published as `loads_w.pv_generation` (positive watts, as the `house` does) and is
 already netted into the total power.
 
+## A house from one R and one C
+
+Instead of `hpxml`, a house can give `rc:` with the resistance (K/W), the capacitance
+(J/K) and the volume (m3) of its building, as InfDB's ro-heat has them per building:
+
+```yaml
+rc:
+  resistance_k_per_w: 0.005
+  capacitance_j_per_k: 30000000   # YAML reads 3e7 as text, so write the digits
+  volume_m3: 400
+  heating_capacity_w: 8000        # optional, the heat pump size; default 10 kW
+  setpoint_c: 20                  # optional, the heating setpoint
+```
+
+composegen then builds the HPXML of an equivalent cube (`rc_cube.py`) and stores it with
+the Dwelling arguments the cube needs (the capacity and linear radiation), and this
+federate passes them on. Why the cube is built the way it is, and how well it matches
+R and C, is in the docstring of `rc_cube.py` and the tests next to it
+(`test_rc_cube.py`, `test_rc_cube_time.py`). `config/experiment-ochre-rc.yml` is an example.
+The cube is heated by an air-to-air heat pump (10 kW, a standard three-phase unit of a
+German house, unless `heating_capacity_w` says otherwise), because every house needs some
+heating system and a heat pump is the case we build for first. A house with another system is not covered
+by `rc:` yet. OCHRE itself has electric furnaces, boilers and baseboards, gas furnaces and boilers,
+but no district heating, and oil only for some appliances; those would need another heating block in
+the HPXML (`rc_cube_template.xml`) and a setting to choose it.
+`rc` and `hpxml` cannot be used together. A capacitance below what the cube's own walls
+hold (about 26 kJ/K per m2 of envelope) is refused when composegen validates the YAML.
+
 ## Why runs start in 2018 and CSV weather may not contain 29 February
 
 OCHRE reads weather and schedules as one annual table of exactly 365 days

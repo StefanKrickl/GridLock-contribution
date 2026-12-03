@@ -78,7 +78,7 @@
   "panels": [
     {
       "id": 1,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Power at the meter",
       "description": "What the HEMS told the grid: house plus battery. The target is the band the HEMS holds; the gap between the two runs is the lag.",
       "datasource": "copper",
@@ -92,18 +92,18 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{loads_w,grid_total}')::float AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{loads_w,grid_total}')::float AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         },
         {
           "refId": "B",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{loads_w,grid_total}')::float AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{loads_w,grid_total}')::float AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -147,6 +147,34 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
           }
         ]
       },
@@ -159,12 +187,22 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 2,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Battery power",
       "description": "Positive charges the battery. With lag it acts on the load of the step before.",
       "datasource": "copper",
@@ -178,18 +216,18 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{loads_w,battery}')::float AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{loads_w,battery}')::float AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         },
         {
           "refId": "B",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{loads_w,battery}')::float AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{loads_w,battery}')::float AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -233,6 +271,34 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
           }
         ]
       },
@@ -245,12 +311,22 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 3,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Battery state of charge",
       "description": "",
       "datasource": "copper",
@@ -264,18 +340,18 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         },
         {
           "refId": "B",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -321,6 +397,34 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
           }
         ]
       },
@@ -333,12 +437,22 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 4,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Rounds per step",
       "description": "Iterations the HEMS needed to settle with its devices. A lag run always has one.",
       "datasource": "copper",
@@ -352,18 +466,18 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{hems,rounds}')::int AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{hems,rounds}')::int AS \"run A: settled in the step\" FROM \"$experiment\".hdt_string WHERE scenario='$runA' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         },
         {
           "refId": "B",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{hems,rounds}')::int AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{hems,rounds}')::int AS \"run B: one step lag\" FROM \"$experiment\".hdt_string WHERE scenario='$runB' AND data_name ~ 'building-hems_[0-9]+/state$' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -408,6 +522,34 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
           }
         ]
       },
@@ -420,8 +562,18 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 5,

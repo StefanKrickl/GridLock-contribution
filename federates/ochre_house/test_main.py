@@ -354,6 +354,45 @@ def test_write_ochre_inputs_converts_csv_weather_and_keeps_the_location(
     assert inputs.start_time == pd.Timestamp(SIM_YEAR, 1, 1)
 
 
+_DWELLING_ARGS = {"Envelope": {"zones": {"Indoor": {"Thermal Mass Multiplier": 40.0}}}}
+
+
+def test_write_ochre_inputs_passes_the_cubes_dwelling_args_on_epw_weather(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main, "SCRATCH_DIR", tmp_path)
+
+    inputs = write_ochre_inputs(
+        "ochre-house_6",
+        _document("ochre/denver.epw", "LOCATION,Denver", dwelling_args=_DWELLING_ARGS),
+    )
+
+    assert inputs.extra_args == _DWELLING_ARGS
+
+
+def test_write_ochre_inputs_adds_the_cubes_dwelling_args_to_the_csv_weather_args(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main, "SCRATCH_DIR", tmp_path)
+    location = {"latitude": 48.14, "longitude": 11.58, "timezone": 1.0}
+
+    inputs = write_ochre_inputs(
+        "ochre-house_6",
+        _document(
+            "sample_data.csv",
+            _exogenous_csv(),
+            weather_location=location,
+            dwelling_args=_DWELLING_ARGS,
+        ),
+    )
+
+    assert inputs.extra_args == {
+        "Mains Temperature (C)": 5.0,
+        "Ground Temperature (C)": 5.0,
+        **_DWELLING_ARGS,
+    }
+
+
 def test_write_ochre_inputs_csv_weather_without_location_raises(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -398,7 +437,7 @@ def _bundled_document(weather: str) -> dict:
 
 
 def _step(inputs: main.OchreInputs) -> list[float]:
-    dwelling = setup_dwelling(inputs, 3600, 3 * 3600)
+    dwelling = setup_dwelling(inputs, 3600, 3 * 3600, "ochre-house_6")
     return [
         serialize_dwelling_status(
             dwelling.update(), "ochre-house_6", step * 3600.0, 3600
@@ -433,6 +472,48 @@ def test_setup_dwelling_steps_on_csv_weather(
 
     assert all(load >= 0.0 for load in loads)
     assert any(load > 0.0 for load in loads)
+
+
+def _loads_of_a_cube(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, seed: str
+) -> list[float]:
+    """Three steps of the same cube house, from the same inputs, with this seed."""
+    rc_cube = pytest.importorskip("rc_cube")
+    pytest.importorskip("ochre")
+    monkeypatch.setattr(main, "SCRATCH_DIR", tmp_path)
+    cube = rc_cube.rc_cube(0.005, 3e7, 400.0, heating_capacity_w=8000)
+    document = _bundled_document(_exogenous_csv(days=4)) | {
+        "hpxml_xml": cube.hpxml,
+        "dwelling_args": cube.dwelling_args,
+        "weather_location": {"latitude": 48.14, "longitude": 11.58, "timezone": 1.0},
+    }
+    inputs = write_ochre_inputs("ochre-house_6", document)
+    dwelling = setup_dwelling(inputs, 3600, 3 * 3600, seed)
+    return [
+        serialize_dwelling_status(
+            dwelling.update(), "ochre-house_6", step * 3600.0, 3600
+        )["grid_exchange"]["total_load_w"]
+        for step in range(3)
+    ]
+
+
+def test_the_same_house_and_seed_give_the_same_run(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _loads_of_a_cube(tmp_path / "a", monkeypatch, "ochre-house_6")
+    second = _loads_of_a_cube(tmp_path / "b", monkeypatch, "ochre-house_6")
+
+    assert first == second
+
+
+def test_another_seed_starts_the_indoor_temperature_elsewhere(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the test above: without a seed the runs do differ, so it can fail."""
+    one = _loads_of_a_cube(tmp_path / "a", monkeypatch, "ochre-house_6")
+    other = _loads_of_a_cube(tmp_path / "b", monkeypatch, "ochre-house_7")
+
+    assert one != other
 
 
 def _bundled_hpxml(name: str) -> Path | None:
@@ -472,7 +553,7 @@ def test_example_hpxml_house_heats_itself_on_csv_weather(
         },
     }
     inputs = write_ochre_inputs("ochre-house_6", document)
-    dwelling = setup_dwelling(inputs, 3600, 24 * 3600)
+    dwelling = setup_dwelling(inputs, 3600, 24 * 3600, "ochre-house_6")
 
     records = [
         serialize_dwelling_status(
@@ -501,7 +582,7 @@ def test_minimal_cube_hpxml_runs_with_only_lighting_and_a_heat_pump(
         "weather_location": {"latitude": 48.14, "longitude": 11.58, "timezone": 1.0},
     }
     inputs = write_ochre_inputs("ochre-house_6", document)
-    dwelling = setup_dwelling(inputs, 3600, 24 * 3600)
+    dwelling = setup_dwelling(inputs, 3600, 24 * 3600, "ochre-house_6")
 
     records = [
         serialize_dwelling_status(

@@ -15,7 +15,9 @@ A federate built on it provides two things:
   left, so running it again with the other side's new value gives the settled answer.
 
 Publications go out on every iteration, but are logged once, with the values of the
-last iteration, so the results database holds one row per federate and time.
+last iteration, so the results database holds one row per federate and time. The last
+time iterates too: CST's loop would end after its first round, so `run_cosim_loop`
+adds the remaining rounds (`_finish_last_step`).
 
 A value that asks something of the other side (a request) must go out once per step,
 or the other side would answer it again and the iteration would never end. Name such
@@ -36,6 +38,11 @@ from __future__ import annotations
 import helics as h
 from cosim_toolbox.sims import Federate
 
+# More rounds than this in one step means the exchange does not settle: two values that
+# keep changing each other. The HEMS and its devices need 3 or 4 rounds, so this is far
+# above any normal run, and a run that reaches it stops with an error instead of hanging.
+MAX_ROUNDS_PER_STEP = 25
+
 
 class IteratingFederate(Federate):
     """A `Federate` whose time steps iterate until the federation stops changing."""
@@ -49,6 +56,7 @@ class IteratingFederate(Federate):
         # What went out in the current step, and the time it is not yet logged for.
         self._sent: dict[str, object] = {}
         self._unlogged_time: float | None = None
+        self._rounds_this_step = 0
 
     def find_key(self, keys: object, suffix: str) -> str:
         """The one registered key ending in `suffix`.
@@ -77,16 +85,58 @@ class IteratingFederate(Federate):
         self.update_internal_model()
         self._publish()
 
+    def run_cosim_loop(self) -> None:
+        """CST's loop, then the rounds of the last step that its loop would skip.
+
+        This relies on CST's loop ending with `granted_time == stop_time`, and on
+        `destroy_federate` (which logs the last step) running afterwards.
+        """
+        super().run_cosim_loop()
+        if self.iterate:
+            self._finish_last_step()
+
+    def _finish_last_step(self) -> None:
+        """Keep iterating at the last time until the exchange has stopped changing.
+
+        CST's loop is `while granted_time < stop_time`: the grant of the last time
+        ends it after one round, so that step would hold the other side's values from
+        the step before (the HEMS reported `settled: false` at the end of every run).
+        The request is for a time past the end. HELICS answers it with the current
+        time again as long as a federate that iterates has published something new,
+        and with the next step once nobody has, which is not used and not logged:
+        `granted_time` stays at the last time, so `destroy_federate` logs that step once.
+        """
+        while self._request_next_time()[1] != h.HELICS_ITERATION_RESULT_NEXT_STEP:
+            self._another_round()
+
+    def _another_round(self) -> None:
+        """Another iteration of the current time: read what changed, answer.
+
+        Raises when a step needs more than `MAX_ROUNDS_PER_STEP`: this container then
+        exits with an error, which stops the whole run (`--abort-on-container-failure`).
+        """
+        self._rounds_this_step += 1
+        if self._rounds_this_step > MAX_ROUNDS_PER_STEP:
+            raise RuntimeError(
+                f"'{self.federate_name}' is still iterating at t={self.granted_time:.0f} s "
+                f"after {MAX_ROUNDS_PER_STEP} rounds: the exchange with the other "
+                f"federates does not settle."
+            )
+        self.get_data_from_federation()
+        self.update_internal_model()
+        self._publish()
+
     def simulate_next_step(self) -> None:
         """Ask for the next time; a grant of the current one means iterate again."""
         status_time, status = self._request_next_time()
-        if status == h.HELICS_ITERATION_RESULT_NEXT_STEP:
-            self.log_publications()
-            self.granted_time = status_time
-            self.get_data_from_federation()
-            self.begin_step()
-        else:
-            self.get_data_from_federation()
+        if status != h.HELICS_ITERATION_RESULT_NEXT_STEP:
+            self._another_round()
+            return
+        self.log_publications()
+        self.granted_time = status_time
+        self._rounds_this_step = 0
+        self.get_data_from_federation()
+        self.begin_step()
         self.update_internal_model()
         self._publish()
 

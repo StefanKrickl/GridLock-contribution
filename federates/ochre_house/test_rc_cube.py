@@ -27,6 +27,9 @@ from ochre import Dwelling  # noqa: E402
 from ochre.utils import default_input_path  # noqa: E402
 
 AMBIENT_C = 0.0
+# Days of weather written for a run; it has to cover the run plus OCHRE's warm-up.
+WEATHER_DAYS = 10
+BUNDLED_SCHEDULE = f"{default_input_path}/Input Files/bldg0112631_schedule.csv"
 R_TOLERANCE = 0.02
 C_TOLERANCE = 0.03
 
@@ -36,13 +39,24 @@ CASES = [
     (0.005, 3.0e7, 400.0),
     (0.004, 1.5e7, 250.0),
     (0.002, 8.0e7, 800.0),
-    # What the size-only fallback gives for a 400 m3 building (see test_rc_cube_numbers).
+    # What `rc_from_volume` (infdb stage) gives for a 400 m3 building.
     (0.003039, 2.64e7, 400.0),
 ]
 
 
-def _envelope(cube: "rc_cube.RcCube", tmp_path):
-    index = pd.date_range("2018-01-01", periods=24 * 4, freq="15min", name="Time")
+def cube_dwelling(
+    cube: "rc_cube.RcCube",
+    tmp_path,
+    *,
+    duration: dt.timedelta = dt.timedelta(hours=6),
+    time_res: dt.timedelta = dt.timedelta(minutes=15),
+    schedule_file: str | None = None,
+    verbosity: int = 1,
+) -> Dwelling:
+    """The cube as a Dwelling at a constant outdoor temperature, no sun, no wind."""
+    index = pd.date_range(
+        "2018-01-01", periods=24 * 4 * WEATHER_DAYS, freq="15min", name="Time"
+    )
     weather = pd.DataFrame(
         {
             "temp_air": AMBIENT_C,
@@ -58,14 +72,14 @@ def _envelope(cube: "rc_cube.RcCube", tmp_path):
     )
     weather.to_csv(tmp_path / "weather.csv")
     (tmp_path / "cube.xml").write_text(cube.hpxml)
-    dwelling = Dwelling(
+    return Dwelling(
         name="rc-cube",
         start_time=index[0].to_pydatetime(),
-        time_res=dt.timedelta(minutes=15),
-        duration=dt.timedelta(hours=6),
+        time_res=time_res,
+        duration=duration,
         initialization_time=dt.timedelta(hours=1),
         hpxml_file=str(tmp_path / "cube.xml"),
-        hpxml_schedule_file=f"{default_input_path}/Input Files/bldg0112631_schedule.csv",
+        hpxml_schedule_file=schedule_file or BUNDLED_SCHEDULE,
         weather_file=str(tmp_path / "weather.csv"),
         weather_metadata={
             "latitude": 48.14,
@@ -75,10 +89,9 @@ def _envelope(cube: "rc_cube.RcCube", tmp_path):
         },
         **{"Mains Temperature (C)": AMBIENT_C, "Ground Temperature (C)": AMBIENT_C},
         **cube.dwelling_args,
-        verbosity=1,
+        verbosity=verbosity,
         save_results=False,
     )
-    return dwelling.envelope
 
 
 def effective_rc(envelope) -> tuple[float, float, float]:
@@ -100,7 +113,7 @@ def test_ochre_sees_the_requested_r_and_c(
 ) -> None:
     cube = rc_cube.rc_cube(resistance, capacitance, volume)
 
-    r_eff, c_eff, tau = effective_rc(_envelope(cube, tmp_path))
+    r_eff, c_eff, tau = effective_rc(cube_dwelling(cube, tmp_path).envelope)
 
     assert r_eff == pytest.approx(resistance, rel=R_TOLERANCE)
     assert c_eff == pytest.approx(capacitance, rel=C_TOLERANCE)

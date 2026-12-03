@@ -24,8 +24,8 @@
         "datasource": "copper",
         "refresh": 1,
         "sort": 0,
-        "query": "SELECT table_schema FROM information_schema.tables WHERE table_name = 'hdt_string' AND table_schema LIKE '%Analysis' ORDER BY (table_schema ILIKE 'ochre%') DESC, table_schema",
-        "definition": "SELECT table_schema FROM information_schema.tables WHERE table_name = 'hdt_string' AND table_schema LIKE '%Analysis' ORDER BY (table_schema ILIKE 'ochre%') DESC, table_schema",
+        "query": "SELECT table_schema FROM information_schema.tables WHERE table_name = 'hdt_string' AND table_schema LIKE '%Analysis' ORDER BY (xpath('/row/newest/text()', query_to_xml(format('SELECT max(created_at) AS newest FROM %I.hdt_string', table_schema), false, true, '')))[1]::text::timestamptz DESC NULLS LAST",
+        "definition": "SELECT table_schema FROM information_schema.tables WHERE table_name = 'hdt_string' AND table_schema LIKE '%Analysis' ORDER BY (xpath('/row/newest/text()', query_to_xml(format('SELECT max(created_at) AS newest FROM %I.hdt_string', table_schema), false, true, '')))[1]::text::timestamptz DESC NULLS LAST",
         "includeAll": false,
         "multi": false,
         "current": {}
@@ -232,7 +232,7 @@
     },
     {
       "id": 5,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Indoor vs outdoor temperature",
       "description": "OCHRE house: indoor temperature against the weather it is driven by. Thermostat setpoints show up as the indoor line flattening.",
       "datasource": "copper",
@@ -246,10 +246,10 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{state,t_indoor_c}')::float AS \"indoor\", (data_value::jsonb#>>'{state,t_outdoor_c}')::float AS \"outdoor\" FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{state,t_indoor_c}')::float AS \"indoor\", (data_value::jsonb#>>'{state,t_outdoor_c}')::float AS \"outdoor\" FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -293,6 +293,34 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
           }
         ]
       },
@@ -305,12 +333,13 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
-        }
+        },
+        "xField": "hours"
       }
     },
     {
       "id": 6,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Power by end use",
       "description": "OCHRE house: electric power per end use, stacked. An end use that is zero for the whole run is left out. PV generation and a discharging battery are drawn below zero; the net of all is the power the grid sees. The battery is positive while it charges.",
       "datasource": "copper",
@@ -324,10 +353,10 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "WITH s AS (SELECT sim_time, data_value::jsonb AS j FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state'), u AS (SELECT sim_time, 'heating' AS metric, (j#>>'{loads_w,heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'cooling' AS metric, (j#>>'{loads_w,cooling}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'water heating' AS metric, (j#>>'{loads_w,water_heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'lighting' AS metric, (j#>>'{loads_w,lighting}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'other' AS metric, (j#>>'{loads_w,other}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'PV generation' AS metric, -(j#>>'{loads_w,pv_generation}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'battery' AS metric, (j#>>'{loads_w,battery}')::float/1000.0 AS kw FROM s) SELECT to_timestamp(sim_time) AS time, metric, kw FROM u WHERE metric IN (SELECT metric FROM u GROUP BY metric HAVING max(abs(kw)) > 0) ORDER BY sim_time"
+          "rawSql": "WITH s AS (SELECT sim_time, data_value::jsonb AS j FROM \"$experiment\".hdt_string WHERE federate LIKE '%ochre-house%' AND scenario='$scenario' AND data_name LIKE '%/state'), u AS (SELECT sim_time, 'heating' AS metric, (j#>>'{loads_w,heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'cooling' AS metric, (j#>>'{loads_w,cooling}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'water heating' AS metric, (j#>>'{loads_w,water_heating}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'lighting' AS metric, (j#>>'{loads_w,lighting}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'other' AS metric, (j#>>'{loads_w,other}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'PV generation' AS metric, -(j#>>'{loads_w,pv_generation}')::float/1000.0 AS kw FROM s UNION ALL SELECT sim_time, 'battery' AS metric, (j#>>'{loads_w,battery}')::float/1000.0 AS kw FROM s) SELECT sim_time/3600.0 AS hours, metric, kw FROM u WHERE metric IN (SELECT metric FROM u GROUP BY metric HAVING max(abs(kw)) > 0) ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -349,7 +378,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "heating"
+              "options": "kw heating"
             },
             "properties": [
               {
@@ -364,7 +393,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "cooling"
+              "options": "kw cooling"
             },
             "properties": [
               {
@@ -379,7 +408,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "water heating"
+              "options": "kw water heating"
             },
             "properties": [
               {
@@ -394,7 +423,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "lighting"
+              "options": "kw lighting"
             },
             "properties": [
               {
@@ -409,7 +438,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "other"
+              "options": "kw other"
             },
             "properties": [
               {
@@ -424,7 +453,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "PV generation"
+              "options": "kw PV generation"
             },
             "properties": [
               {
@@ -439,7 +468,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "battery"
+              "options": "kw battery"
             },
             "properties": [
               {
@@ -448,6 +477,34 @@
                   "mode": "fixed",
                   "fixedColor": "purple"
                 }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
               }
             ]
           }
@@ -462,12 +519,33 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "metric"
+            ],
+            "naming": {
+              "asLabels": false
+            }
+          }
+        },
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 7,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Active power at the grid: OCHRE house, building HEMS, EnergySim house",
       "description": "What each house federate publishes to the grid (positive = consumption). Same grid and weather file, different building models.",
       "datasource": "copper",
@@ -481,10 +559,10 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, federate AS metric, data_value/1000.0 AS kw FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name ~ '/((ochre-)?house|building-hems)_[0-9]+/load_[0-9]+/active_power' ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, federate AS metric, data_value/1000.0 AS kw FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name ~ '/((ochre-)?house|building-hems)_[0-9]+/load_[0-9]+/active_power' ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -498,7 +576,36 @@
             "spanNulls": false
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -509,12 +616,33 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
+        },
+        "xField": "hours"
+      },
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "metric"
+            ],
+            "naming": {
+              "asLabels": false
+            }
+          }
+        },
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "hours",
+            "mode": "outer"
+          }
         }
-      }
+      ]
     },
     {
       "id": 8,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Grid voltage, all load buses",
       "description": "Lowest and highest bus voltage over all load buses, per unit. Dashed limits are +/-10 %.",
       "datasource": "copper",
@@ -528,10 +656,10 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, min(data_value) AS \"lowest\", max(data_value) AS \"highest\" FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name LIKE '%/voltage' GROUP BY sim_time ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, min(data_value) AS \"lowest\", max(data_value) AS \"highest\" FROM \"$experiment\".hdt_double WHERE scenario='$scenario' AND data_name LIKE '%/voltage' GROUP BY sim_time ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -568,7 +696,36 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -579,12 +736,13 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
-        }
+        },
+        "xField": "hours"
       }
     },
     {
       "id": 9,
-      "type": "timeseries",
+      "type": "trend",
       "title": "Battery state of charge",
       "description": "State of charge of the battery under the building HEMS. Empty for a run without a HEMS.",
       "datasource": "copper",
@@ -598,10 +756,10 @@
         {
           "refId": "A",
           "datasource": "copper",
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT to_timestamp(sim_time) AS time, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"state of charge\" FROM \"$experiment\".hdt_string WHERE scenario='$scenario' AND data_name ~ 'building-hems_[0-9]+/state$' AND data_value::jsonb#>>'{battery,soc}' IS NOT NULL ORDER BY sim_time"
+          "rawSql": "SELECT sim_time/3600.0 AS hours, (data_value::jsonb#>>'{battery,soc}')::float*100 AS \"state of charge\" FROM \"$experiment\".hdt_string WHERE scenario='$scenario' AND data_name ~ 'building-hems_[0-9]+/state$' AND data_value::jsonb#>>'{battery,soc}' IS NOT NULL ORDER BY sim_time"
         }
       ],
       "fieldConfig": {
@@ -617,7 +775,36 @@
           "min": 0,
           "max": 100
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "simulation time [h]"
+              },
+              {
+                "id": "unit",
+                "value": null
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "decimals",
+                "value": null
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -628,7 +815,8 @@
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
-        }
+        },
+        "xField": "hours"
       }
     }
   ]
